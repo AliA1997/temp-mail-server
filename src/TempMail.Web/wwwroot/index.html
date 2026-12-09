@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="default">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Temp Mail Server</title>
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.dataset.theme = localStorage.getItem('theme') || 'default';</script>
+</head>
+<body>
+<header class="topbar">
+  <h1>📬 Temp Mail Server</h1>
+  <span id="smtp-info" class="muted"></span>
+  <div class="spacer"></div>
+  <button id="compose-btn" class="primary">Compose</button>
+  <label>Theme
+    <select id="theme-select" aria-label="Theme">
+      <option value="default">Default</option>
+      <option value="green-white">Green &amp; White</option>
+      <option value="black-blue">Black &amp; Blue</option>
+    </select>
+  </label>
+</header>
+
+<main class="layout">
+  <aside class="sidebar">
+    <form id="open-form" class="stack">
+      <label for="mailbox-input">Mailbox address</label>
+      <input id="mailbox-input" type="email" placeholder="anything@tempmail.local" required>
+      <div class="row">
+        <button type="submit">Open</button>
+        <button type="button" id="random-btn">Random</button>
+        <button type="button" id="copy-btn" title="Copy address">Copy</button>
+      </div>
+    </form>
+    <details id="pool">
+      <summary>Address pool (<span id="pool-total">0</span>)</summary>
+      <input id="pool-filter" placeholder="Filter, e.g. user0042">
+      <ul id="pool-list" class="list compact"></ul>
+    </details>
+    <h2>Mailboxes <button id="refresh-btn" class="link" title="Refresh">⟳</button></h2>
+    <ul id="mailbox-list" class="list"></ul>
+    <button id="purge-all-btn" class="danger small">Delete all mail</button>
+  </aside>
+
+  <section class="messages">
+    <h2 id="current-mailbox">No mailbox selected</h2>
+    <ul id="message-list" class="list"></ul>
+  </section>
+
+  <section class="viewer" id="viewer" hidden>
+    <div class="viewer-head">
+      <h2 id="msg-subject"></h2>
+      <dl class="meta">
+        <dt>From</dt><dd id="msg-from"></dd>
+        <dt>To</dt><dd id="msg-to"></dd>
+        <dt>Cc</dt><dd id="msg-cc"></dd>
+        <dt>Date</dt><dd id="msg-date"></dd>
+      </dl>
+      <div class="row">
+        <button data-tab="html" class="tab">HTML</button>
+        <button data-tab="text" class="tab">Text</button>
+        <button data-tab="thread" class="tab">Thread (<span id="thread-count">1</span>)</button>
+        <a id="raw-link" target="_blank" rel="noopener">Raw</a>
+        <div class="spacer"></div>
+        <button id="reply-btn">Reply</button>
+        <button id="delete-btn" class="danger">Delete</button>
+      </div>
+    </div>
+    <iframe id="msg-html" sandbox="" title="HTML body"></iframe>
+    <pre id="msg-text"></pre>
+    <ol id="thread-list" class="thread"></ol>
+  </section>
+</main>
+
+<dialog id="compose">
+  <form id="compose-form" method="dialog" class="stack">
+    <h2>Compose</h2>
+    <input type="hidden" name="replyTo">
+    <label>From <input name="from" type="email" required placeholder="you@yourapp.dev"></label>
+    <label>To <input name="to" placeholder="comma separated"></label>
+    <label>Cc <input name="cc" placeholder="comma separated"></label>
+    <label>Bcc <input name="bcc" placeholder="comma separated"></label>
+    <label>Subject (Liquid) <input name="subject" placeholder="Welcome, {{ user.name }}!"></label>
+    <label><input type="checkbox" name="isHtml" checked> HTML body</label>
+    <label>Body (Liquid template) <textarea name="body" rows="8"></textarea></label>
+    <label>Model (JSON) <textarea name="model" rows="4">{}</textarea></label>
+    <p id="compose-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="preview-btn">Preview</button>
+      <div class="spacer"></div>
+      <button type="button" id="cancel-btn">Cancel</button>
+      <button type="submit" class="primary" id="send-btn">Send</button>
+    </div>
+    <iframe id="preview" sandbox="" title="Preview" hidden></iframe>
+  </form>
+</dialog>
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

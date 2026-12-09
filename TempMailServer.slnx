@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TempMail.Domain/TempMail.Domain.csproj" />
+    <Project Path="src/TempMail.Infrastructure/TempMail.Infrastructure.csproj" />
+    <Project Path="src/TempMail.Web/TempMail.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TempMail.Tests/TempMail.Tests.csproj" />
+  </Folder>
+</Solution>

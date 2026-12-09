@@ -1,0 +1,175 @@
+'use strict';
+const $ = (s) => document.querySelector(s);
+const state = { mailbox: null, message: null, pool: [] };
+
+async function api(path, opts = {}) {
+  const res = await fetch('/api' + path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).error || msg; } catch { /* no body */ }
+    throw new Error(msg);
+  }
+  return res.status === 204 ? null : res.json();
+}
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids.filter((k) => k != null));
+  return e;
+}
+function toast(text) {
+  const t = $('#toast'); t.textContent = text; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 1800);
+}
+const fmt = (d) => new Date(d).toLocaleString();
+const list = (s) => s.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+
+// ---- themes
+$('#theme-select').value = document.documentElement.dataset.theme;
+$('#theme-select').addEventListener('change', (e) => {
+  document.documentElement.dataset.theme = e.target.value;
+  localStorage.setItem('theme', e.target.value);
+});
+
+// ---- mailboxes
+async function loadMailboxes() {
+  const boxes = await api('/mailboxes');
+  $('#mailbox-list').replaceChildren(...boxes.map((b) => {
+    const li = el('li', { textContent: b.address, className: b.address === state.mailbox ? 'selected' : '' });
+    li.dataset.address = b.address;
+    if (b.unreadCount) li.append(el('span', { className: 'badge', textContent: b.unreadCount }));
+    li.onclick = () => openMailbox(b.address);
+    return li;
+  }));
+}
+async function openMailbox(address) {
+  state.mailbox = address.trim().toLowerCase();
+  $('#mailbox-input').value = state.mailbox;
+  $('#current-mailbox').textContent = state.mailbox;
+  history.replaceState(null, '', '#' + encodeURIComponent(state.mailbox));
+  await loadMessages();
+  loadMailboxes();
+}
+async function loadMessages() {
+  if (!state.mailbox) return;
+  const msgs = await api(`/mailboxes/${encodeURIComponent(state.mailbox)}/messages`); // newest first
+  $('#message-list').replaceChildren(...msgs.map((m) => {
+    const li = el('li', { className: 'msg' + (m.seen ? '' : ' unread') + (state.message?.id === m.id ? ' selected' : '') },
+      el('div', { className: 'subj', textContent: m.subject }),
+      el('div', { className: 'from', textContent: m.from }),
+      el('div', { className: 'date', textContent: fmt(m.receivedAt) }));
+    li.dataset.id = m.id;
+    li.onclick = () => openMessage(m.id);
+    return li;
+  }));
+  if (!msgs.length) $('#message-list').append(el('li', { className: 'muted', textContent: 'No messages yet.' }));
+}
+
+// ---- message view
+async function openMessage(id) {
+  const m = await api(`/messages/${id}?mailbox=${encodeURIComponent(state.mailbox)}`);
+  state.message = m;
+  $('#viewer').hidden = false;
+  $('#msg-subject').textContent = m.subject;
+  $('#msg-from').textContent = m.from;
+  $('#msg-to').textContent = m.to.join(', ');
+  $('#msg-cc').textContent = m.cc.join(', ') || '—';
+  $('#msg-date').textContent = fmt(m.receivedAt);
+  $('#raw-link').href = `/api/messages/${m.id}/raw`;
+  $('#msg-html').srcdoc = m.htmlBody ?? `<pre>${(m.textBody ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
+  $('#msg-text').textContent = m.textBody ?? '(no text part)';
+  const thread = await api(`/threads/${encodeURIComponent(m.threadId)}`);
+  $('#thread-count').textContent = thread.length;
+  $('#thread-list').replaceChildren(...thread.map((t) => el('li', {},
+    el('strong', { textContent: t.subject }), el('div', { className: 'muted', textContent: `${t.from} → ${t.recipients.join(', ')} · ${fmt(t.receivedAt)}` }),
+    el('pre', { textContent: t.textBody ?? (t.htmlBody ?? '').replace(/<[^>]*>/g, '') }))));
+  showTab(m.htmlBody ? 'html' : 'text');
+  loadMessages(); loadMailboxes();
+}
+function showTab(tab) {
+  document.querySelectorAll('.tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
+  $('#msg-html').hidden = tab !== 'html';
+  $('#msg-text').hidden = tab !== 'text';
+  $('#thread-list').hidden = tab !== 'thread';
+}
+document.querySelectorAll('.tab').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+
+$('#delete-btn').onclick = async () => {
+  await api(`/mailboxes/${encodeURIComponent(state.mailbox)}/messages/${state.message.id}`, { method: 'DELETE' });
+  state.message = null; $('#viewer').hidden = true; toast('Deleted');
+  loadMessages(); loadMailboxes();
+};
+$('#purge-all-btn').onclick = async () => {
+  if (!confirm('Delete every stored message?')) return;
+  await api('/mailboxes', { method: 'DELETE' });
+  state.message = null; $('#viewer').hidden = true; loadMessages(); loadMailboxes();
+};
+
+// ---- addresses
+$('#open-form').addEventListener('submit', (e) => { e.preventDefault(); openMailbox($('#mailbox-input').value); });
+$('#random-btn').onclick = async () => openMailbox((await api('/addresses/random', { method: 'POST' })).address);
+$('#copy-btn').onclick = async () => { await navigator.clipboard?.writeText($('#mailbox-input').value); toast('Copied'); };
+$('#refresh-btn').onclick = () => { loadMailboxes(); loadMessages(); };
+async function loadPool() {
+  const p = await api('/addresses/pool?take=1000');
+  state.pool = p.addresses; $('#pool-total').textContent = p.total; renderPool();
+}
+function renderPool() {
+  const f = $('#pool-filter').value.toLowerCase();
+  $('#pool-list').replaceChildren(...state.pool.filter((a) => a.includes(f)).slice(0, 200)
+    .map((a) => { const li = el('li', { textContent: a }); li.onclick = () => openMailbox(a); return li; }));
+}
+$('#pool-filter').addEventListener('input', renderPool);
+
+// ---- compose
+const form = $('#compose-form');
+function openCompose(reply) {
+  form.reset(); $('#compose-error').textContent = ''; $('#preview').hidden = true;
+  form.from.value = localStorage.getItem('lastFrom') || '';
+  form.model.value = '{}';
+  if (reply) {
+    form.replyTo.value = reply.id;
+    form.to.value = (reply.from.match(/[^<\s]+@[^>\s]+/) || [''])[0];
+    form.from.value = state.mailbox;
+    form.subject.value = reply.subject.startsWith('Re:') ? reply.subject : 'Re: ' + reply.subject;
+  } else if (state.mailbox) form.to.value = state.mailbox;
+  $('#compose').showModal();
+}
+$('#compose-btn').onclick = () => openCompose();
+$('#reply-btn').onclick = () => openCompose(state.message);
+$('#cancel-btn').onclick = () => $('#compose').close();
+$('#preview-btn').onclick = async () => {
+  try {
+    const { output } = await api('/templates/render', { method: 'POST', body: JSON.stringify({ template: form.body.value, model: form.model.value }) });
+    const pv = $('#preview'); pv.hidden = false;
+    pv.srcdoc = form.isHtml.checked ? output : `<pre>${output.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
+    $('#compose-error').textContent = '';
+  } catch (e) { $('#compose-error').textContent = e.message; }
+};
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = {
+    from: form.from.value, to: list(form.to.value), cc: list(form.cc.value), bcc: list(form.bcc.value),
+    subject: form.subject.value, body: form.body.value, isHtml: form.isHtml.checked,
+    model: form.model.value, replyToMessageId: form.replyTo.value || null,
+  };
+  try {
+    await api('/send', { method: 'POST', body: JSON.stringify(body) });
+    localStorage.setItem('lastFrom', body.from);
+    $('#compose').close(); toast('Sent');
+    loadMailboxes(); loadMessages();
+  } catch (err) { $('#compose-error').textContent = err.message; }
+});
+
+// ---- boot
+(async () => {
+  const c = await api('/config');
+  $('#smtp-info').textContent = `SMTP ${c.smtpHost}:${c.smtpPort} · domain @${c.domain}`;
+  $('#mailbox-input').placeholder = `anything@${c.domain}`;
+  await Promise.all([loadMailboxes(), loadPool()]);
+  if (location.hash.length > 1) openMailbox(decodeURIComponent(location.hash.slice(1)));
+  setInterval(() => { loadMailboxes(); loadMessages(); }, 3000);
+})();
+window.addEventListener('hashchange', () => {
+  const box = decodeURIComponent(location.hash.slice(1));
+  if (box && box !== state.mailbox) { state.message = null; $('#viewer').hidden = true; openMailbox(box); }
+});

@@ -1,0 +1,87 @@
+using System.Text;
+using TempMail.Domain;
+using TempMail.Infrastructure;
+
+namespace TempMail.Tests;
+
+public sealed class InfrastructureTests : IDisposable
+{
+    private readonly string _db = Path.Combine(Path.GetTempPath(), $"tm-{Guid.NewGuid():N}.db");
+    private readonly SqliteMessageRepository _repo;
+    private readonly ComposeService _compose;
+
+    public InfrastructureTests()
+    {
+        _repo = new SqliteMessageRepository(_db);
+        _compose = new ComposeService(new MessageIngestor(_repo), _repo, new FluidTemplateRenderer());
+    }
+
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        foreach (var f in new[] { _db, _db + "-wal", _db + "-shm" }) File.Delete(f);
+    }
+
+    private static EmailAddress A(string s) => EmailAddress.Parse(s);
+
+    [Fact]
+    public void Liquid_renders_model_loops_and_filters()
+    {
+        var r = new FluidTemplateRenderer();
+        var output = r.Render("Hi {{ user.name | upcase }}!{% for i in items %} [{{ i }}]{% endfor %}",
+            """{"user":{"name":"ada"},"items":[1,2]}""");
+        Assert.Equal("Hi ADA! [1] [2]", output);
+    }
+
+    [Fact]
+    public void Liquid_bad_json_is_domain_error() =>
+        Assert.Throws<DomainException>(() => new FluidTemplateRenderer().Render("x", "{not json"));
+
+    [Fact]
+    public async Task Send_uses_user_from_delivers_to_cc_and_renders_liquid()
+    {
+        var m = await _compose.SendAsync(new SendRequest("Sender@App.dev", ["a@t.local"], ["b@t.local"], ["c@t.local"],
+            "Hello {{ name }}", "<p>{{ name }}</p>", true, """{"name":"Bob"}""", null));
+
+        Assert.Contains("sender@app.dev", m.From);
+        Assert.Equal("Hello Bob", m.Subject);
+        Assert.Contains("<p>Bob</p>", m.HtmlBody);
+        foreach (var box in new[] { "a@t.local", "b@t.local", "c@t.local" })
+            Assert.Single(await _repo.ListMessagesAsync(A(box)));
+        Assert.DoesNotContain("c@t.local", Encoding.UTF8.GetString(m.Raw)); // bcc hidden from headers
+    }
+
+    [Fact]
+    public async Task Reply_is_shared_thread_across_mailboxes()
+    {
+        var root = await _compose.SendAsync(new SendRequest("x@app.dev", ["a@t.local", "b@t.local"], null, null, "Topic", "1", false, null, null));
+        var reply = await _compose.SendAsync(new SendRequest("a@t.local", ["x@app.dev"], ["b@t.local"], null, "Re: Topic", "2", false, null, root.Id));
+
+        Assert.Equal(root.ThreadId, reply.ThreadId);
+        var thread = await _repo.GetThreadAsync(root.ThreadId);
+        Assert.Equal(new[] { root.Id, reply.Id }, thread.Select(t => t.Id));
+    }
+
+    [Fact]
+    public async Task Messages_sorted_newest_first_and_delete_only_affects_one_mailbox()
+    {
+        var clock = new FakeClock(DateTimeOffset.Parse("2026-01-01T00:00:00Z"));
+        var ingest = new MessageIngestor(_repo, clock);
+        var raw = (string subj) => Encoding.ASCII.GetBytes($"From: s@x.dev\r\nTo: a@t.local\r\nSubject: {subj}\r\n\r\nbody\r\n");
+        var first = await ingest.IngestAsync(raw("old"), [A("a@t.local"), A("b@t.local")]);
+        clock.Now = clock.Now.AddMinutes(5);
+        await ingest.IngestAsync(raw("new"), [A("a@t.local")]);
+
+        Assert.Equal(new[] { "new", "old" }, (await _repo.ListMessagesAsync(A("a@t.local"))).Select(m => m.Subject));
+
+        await _repo.DeleteFromMailboxAsync(A("a@t.local"), first.Id);
+        Assert.Single(await _repo.ListMessagesAsync(A("a@t.local")));
+        Assert.Single(await _repo.ListMessagesAsync(A("b@t.local")));
+    }
+
+    private sealed class FakeClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+}
