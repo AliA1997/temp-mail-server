@@ -14,16 +14,29 @@ builder.Services.AddSingleton<MessageIngestor>(sp => new MessageIngestor(sp.GetR
 builder.Services.AddSingleton<ComposeService>();
 builder.Services.AddSingleton(smtp);
 builder.Services.AddHostedService<SmtpListener>();
+builder.Services.AddSingleton<SendGridTranslator>();
+var inbound = cfg.GetSection("Inbound").Get<InboundOptions>() ?? new InboundOptions();
 
 var app = builder.Build();
+
+// Tunnel guard: non-localhost requests may only reach /api/inbound/* (token checked there).
+app.Use(async (ctx, next) =>
+{
+    if (!InboundAccessPolicy.IsLocalRequest(ctx.Request.Host.Host, h => ctx.Request.Headers.ContainsKey(h)) && !InboundAccessPolicy.IsInboundPath(ctx.Request.Path))
+    {
+        ctx.Response.StatusCode = 404;
+        return;
+    }
+    await next();
+});
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-// Map domain errors to 400 instead of 500.
+// Map domain errors to 400 instead of 500 (MIME parse failures too).
 app.Use(async (ctx, next) =>
 {
     try { await next(); }
-    catch (DomainException ex)
+    catch (Exception ex) when (ex is DomainException or MimeKit.ParseException or FormatException)
     {
         ctx.Response.StatusCode = 400;
         await ctx.Response.WriteAsJsonAsync(new { error = ex.Message });
@@ -90,6 +103,42 @@ api.MapPost("/send", async (SendRequest req, ComposeService compose, Cancellatio
 
 api.MapPost("/templates/render", (RenderRequest req, ITemplateRenderer r) =>
     new { output = r.Render(req.Template, req.Model) });
+
+// ---- Inbound from the internet (Cloudflare Email Worker, SendGrid Inbound Parse) via an HTTPS tunnel
+bool Authorized(HttpRequest r)
+{
+    var presented = r.Query["token"].FirstOrDefault();
+    var auth = r.Headers.Authorization.ToString();
+    if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) presented = auth[7..].Trim();
+    return InboundAccessPolicy.TokenMatches(inbound.Token, presented);
+}
+
+api.MapPost("/inbound/raw", async (HttpRequest req, MessageIngestor ingestor, CancellationToken ct) =>
+{
+    if (!Authorized(req)) return Results.Unauthorized();
+    using var ms = new MemoryStream();
+    await req.Body.CopyToAsync(ms, ct);
+    var rcpts = req.Headers["X-Envelope-To"].SelectMany(v => (v ?? "").Split(','))
+        .Select(v => EmailAddress.TryParse(v, out var a) ? a : null).OfType<EmailAddress>().ToList();
+    var m = await ingestor.IngestAsync(ms.ToArray(), rcpts, ct);
+    return Results.Ok(new { m.Id });
+}).DisableAntiforgery();
+
+api.MapPost("/inbound/sendgrid", async (HttpRequest req, SendGridTranslator sg, CancellationToken ct) =>
+{
+    if (!Authorized(req)) return Results.Unauthorized();
+    if (!req.HasFormContentType) return Results.BadRequest(new { error = "Expected multipart/form-data." });
+    var form = await req.ReadFormAsync(ct);
+    var m = await sg.InboundParseAsync(form.ToDictionary(f => f.Key, f => f.Value.ToString()), ct);
+    return Results.Ok(new { m.Id });
+}).DisableAntiforgery();
+
+// ---- SendGrid v3 mock (localhost only): point the SendGrid SDK's base URL here; any API key works.
+app.MapPost("/v3/mail/send", async (SgMailSend body, SendGridTranslator sg, CancellationToken ct) =>
+{
+    await sg.MailSendAsync(body, ct);
+    return Results.Accepted();
+});
 
 app.Run();
 

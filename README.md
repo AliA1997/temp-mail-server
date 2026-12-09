@@ -26,6 +26,10 @@ Then point your app at it, for example:
 SMTP_HOST=127.0.0.1  SMTP_PORT=2525  SMTP_USER=  SMTP_PASS=  SMTP_SECURE=false
 ```
 
+**Receiving real email from Gmail or SendGrid:** see [docs/receiving-real-email.md](docs/receiving-real-email.md)
+(your own domain → Cloudflare Email Routing or SendGrid Inbound Parse → HTTPS tunnel → this server).
+**SendGrid SDK in local dev:** set its base URL to `http://127.0.0.1:9000`. The built-in `/v3/mail/send` mock catches the mail.
+
 Setup guides for each OS: [Ubuntu](docs/running-ubuntu.md) and [Windows](docs/running-windows.md).
 
 ## Features
@@ -42,7 +46,8 @@ Setup guides for each OS: [Ubuntu](docs/running-ubuntu.md) and [Windows](docs/ru
   using a JSON model. **Preview** shows the result without sending it.
 - **Themes:** Default, Green & White, Black & Blue. Your choice is saved in the browser.
 - **Safe HTML display.** Email HTML is shown in a sandboxed iframe, so scripts don't run.
-- **Local only.** Both servers bind to `127.0.0.1`. Host headers are limited to `localhost` and `127.0.0.1`.
+- **Local only.** Both servers bind to `127.0.0.1`. Requests that come through a tunnel can reach only the
+  token-protected `/api/inbound/*` webhooks, never the UI.
 
 ## Configuration
 
@@ -55,6 +60,7 @@ Set these in `src/TempMail.Web/appsettings.json` or as environment variables (`_
 | `TempMail:Domain` | `TempMail__Domain` | `tempmail.local` |
 | `TempMail:PoolSize` | `TempMail__PoolSize` | `1000` |
 | `Smtp:Host` / `Smtp:Port` | `Smtp__Host` / `Smtp__Port` | `127.0.0.1` / `2525` |
+| `Inbound:Token` | `Inbound__Token` | empty (webhooks disabled) |
 | `Smtp:MaxMessageBytes` | `Smtp__MaxMessageBytes` | 25 MB |
 
 ## HTTP API
@@ -74,6 +80,9 @@ Set these in `src/TempMail.Web/appsettings.json` or as environment variables (`_
 | GET | `/api/threads/{threadId}` | Whole conversation, oldest first |
 | POST | `/api/send` | Compose: `{from,to[],cc[],bcc[],subject,body,isHtml,model,replyToMessageId}` |
 | POST | `/api/templates/render` | `{template, model}` → `{output}` |
+| POST | `/v3/mail/send` | SendGrid v3 mock (local only) → 202 |
+| POST | `/api/inbound/raw` | Internet webhook: raw MIME (token required) |
+| POST | `/api/inbound/sendgrid` | SendGrid Inbound Parse webhook (token required) |
 
 The API is handy for automated tests, for example to check that a signup email arrived:
 `GET /api/mailboxes/new-user@tempmail.local/messages`.

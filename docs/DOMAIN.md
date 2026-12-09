@@ -31,6 +31,8 @@ Nothing is ever relayed out.
 | Adapter | `SqliteMessageRepository` | `src/TempMail.Infrastructure/SqliteMessageRepository.cs` |
 | Adapter | `FluidTemplateRenderer` (Liquid) | `src/TempMail.Infrastructure/FluidTemplateRenderer.cs` |
 | Adapter | `SmtpListener`: receive-only SMTP | `src/TempMail.Infrastructure/SmtpListener.cs` |
+| Anti-corruption layer | `SendGridTranslator`: SendGrid v3 mail/send and Inbound Parse → MIME + envelope | `src/TempMail.Infrastructure/SendGridTranslator.cs` |
+| Policy | `InboundAccessPolicy`: which requests count as local, and the webhook token check | `src/TempMail.Infrastructure/InboundAccessPolicy.cs` |
 | Adapter | HTTP API + UI | `src/TempMail.Web` |
 
 ## Rules (invariants)
@@ -44,6 +46,10 @@ Nothing is ever relayed out.
    reference, or by its own Message-ID.
 6. Mailbox listings are ordered by received time, newest first. Threads are ordered oldest first.
 7. Deleting from one mailbox never affects another mailbox's copy.
+8. Mail arrives through four channels: local SMTP, the SendGrid v3 mock, the raw webhook and the SendGrid Parse webhook.
+   All of them go through `MessageIngestor`, so threading, Cc/Bcc and storage work the same for each.
+9. A request counts as local only if its Host is loopback *and* it has no proxy/tunnel forwarding headers.
+   Requests that aren't local may only reach `/api/inbound/*`, and only with the configured token. An empty token turns the webhooks off.
 
 ## Storage (SQLite)
 

@@ -37,3 +37,20 @@ public class DomainTests
     public void New_message_starts_own_thread() =>
         Assert.Equal("new@x", ThreadingPolicy.ResolveThreadId("<New@X>", null, [], _ => null));
 }
+
+public class InboundAccessPolicyTests
+{
+    [Theory]
+    [InlineData("127.0.0.1", null, true)]
+    [InlineData("localhost", null, true)]
+    [InlineData("abc.trycloudflare.com", null, false)]
+    [InlineData("127.0.0.1", "X-Forwarded-For", false)]
+    [InlineData("127.0.0.1", "Cf-Connecting-Ip", false)]
+    public void Local_only_when_loopback_and_not_forwarded(string host, string? header, bool expected) =>
+        Assert.Equal(expected, TempMail.Infrastructure.InboundAccessPolicy.IsLocalRequest(
+            host, h => string.Equals(h, header, StringComparison.OrdinalIgnoreCase)));
+
+    [Fact]
+    public void Empty_token_disables_webhooks() =>
+        Assert.False(TempMail.Infrastructure.InboundAccessPolicy.TokenMatches("", ""));
+}
