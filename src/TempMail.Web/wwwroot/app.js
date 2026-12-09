@@ -20,6 +20,9 @@ function toast(text) {
   const t = $('#toast'); t.textContent = text; t.classList.add('show');
   setTimeout(() => t.classList.remove('show'), 1800);
 }
+const EMAIL_CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: cid:; style-src \'unsafe-inline\'; font-src data:">';
+const escapeHtml = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const safeDoc = (html) => EMAIL_CSP + html;
 const fmt = (d) => new Date(d).toLocaleString();
 const list = (s) => s.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
 
@@ -41,8 +44,12 @@ async function loadMailboxes() {
     return li;
   }));
 }
+const ADDRESS_RE = /^[^\s@<>]+@[^\s@<>]+$/;
 async function openMailbox(address) {
-  state.mailbox = address.trim().toLowerCase();
+  const box = address.trim().toLowerCase();
+  if (!ADDRESS_RE.test(box)) { toast('Not a valid email address'); return; }
+  if (box !== state.mailbox) { state.message = null; $('#viewer').hidden = true; }
+  state.mailbox = box;
   $('#mailbox-input').value = state.mailbox;
   $('#current-mailbox').textContent = state.mailbox;
   history.replaceState(null, '', '#' + encodeURIComponent(state.mailbox));
@@ -50,8 +57,10 @@ async function openMailbox(address) {
   loadMailboxes();
 }
 async function loadMessages() {
-  if (!state.mailbox) return;
-  const msgs = await api(`/mailboxes/${encodeURIComponent(state.mailbox)}/messages`); // newest first
+  const box = state.mailbox;
+  if (!box) return;
+  const msgs = await api(`/mailboxes/${encodeURIComponent(box)}/messages`); // newest first
+  if (box !== state.mailbox) return; // user switched mailbox while this was loading
   $('#message-list').replaceChildren(...msgs.map((m) => {
     const li = el('li', { className: 'msg' + (m.seen ? '' : ' unread') + (state.message?.id === m.id ? ' selected' : '') },
       el('div', { className: 'subj', textContent: m.subject }),
@@ -65,8 +74,11 @@ async function loadMessages() {
 }
 
 // ---- message view
+let openSeq = 0;
 async function openMessage(id) {
+  const seq = ++openSeq;
   const m = await api(`/messages/${id}?mailbox=${encodeURIComponent(state.mailbox)}`);
+  if (seq !== openSeq) return; // a newer click won
   state.message = m;
   $('#viewer').hidden = false;
   $('#msg-subject').textContent = m.subject;
@@ -75,9 +87,10 @@ async function openMessage(id) {
   $('#msg-cc').textContent = m.cc.join(', ') || '—';
   $('#msg-date').textContent = fmt(m.receivedAt);
   $('#raw-link').href = `/api/messages/${m.id}/raw`;
-  $('#msg-html').srcdoc = m.htmlBody ?? `<pre>${(m.textBody ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
+  $('#msg-html').srcdoc = safeDoc(m.htmlBody ?? `<pre>${escapeHtml(m.textBody ?? '')}</pre>`);
   $('#msg-text').textContent = m.textBody ?? '(no text part)';
   const thread = await api(`/threads/${encodeURIComponent(m.threadId)}`);
+  if (seq !== openSeq) return;
   $('#thread-count').textContent = thread.length;
   $('#thread-list').replaceChildren(...thread.map((t) => el('li', {},
     el('strong', { textContent: t.subject }), el('div', { className: 'muted', textContent: `${t.from} → ${t.recipients.join(', ')} · ${fmt(t.receivedAt)}` }),
@@ -141,7 +154,7 @@ $('#preview-btn').onclick = async () => {
   try {
     const { output } = await api('/templates/render', { method: 'POST', body: JSON.stringify({ template: form.body.value, model: form.model.value }) });
     const pv = $('#preview'); pv.hidden = false;
-    pv.srcdoc = form.isHtml.checked ? output : `<pre>${output.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))}</pre>`;
+    pv.srcdoc = safeDoc(form.isHtml.checked ? output : `<pre>${escapeHtml(output)}</pre>`);
     $('#compose-error').textContent = '';
   } catch (e) { $('#compose-error').textContent = e.message; }
 };
@@ -160,6 +173,24 @@ form.addEventListener('submit', async (e) => {
   } catch (err) { $('#compose-error').textContent = err.message; }
 });
 
+// ---- polling: one request at a time, backs off while the server is unreachable
+let pollDelay = 3000;
+async function poll() {
+  try {
+    await Promise.all([loadMailboxes(), loadMessages()]);
+    if (pollDelay !== 3000) toast('Reconnected');
+    pollDelay = 3000;
+    $('#smtp-info').classList.remove('error');
+  } catch {
+    pollDelay = Math.min(pollDelay * 2, 30000);
+    $('#smtp-info').classList.add('error');
+  }
+  setTimeout(poll, pollDelay);
+}
+
+// Any failed click handler shows its error instead of failing silently.
+window.addEventListener('unhandledrejection', (e) => { toast(e.reason?.message || 'Request failed'); e.preventDefault(); });
+
 // ---- boot
 (async () => {
   const c = await api('/config');
@@ -167,7 +198,7 @@ form.addEventListener('submit', async (e) => {
   $('#mailbox-input').placeholder = `anything@${c.domain}`;
   await Promise.all([loadMailboxes(), loadPool()]);
   if (location.hash.length > 1) openMailbox(decodeURIComponent(location.hash.slice(1)));
-  setInterval(() => { loadMailboxes(); loadMessages(); }, 3000);
+  poll();
 })();
 window.addEventListener('hashchange', () => {
   const box = decodeURIComponent(location.hash.slice(1));

@@ -13,7 +13,11 @@ public sealed class FluidTemplateRenderer : ITemplateRenderer
         if (!Parser.TryParse(template ?? "", out var compiled, out var error))
             throw new DomainException($"Liquid parse error: {error}");
 
-        var ctx = new TemplateContext();
+        var ctx = new TemplateContext
+        {
+            MaxSteps = 1_000_000,          // stops runaway loops like (1..1000000000)
+            MaxOutputSize = 5 * 1024 * 1024,
+        };
         if (!string.IsNullOrWhiteSpace(jsonModel))
         {
             JsonElement root;
@@ -22,7 +26,8 @@ public sealed class FluidTemplateRenderer : ITemplateRenderer
             if (root.ValueKind != JsonValueKind.Object) throw new DomainException("Model must be a JSON object.");
             foreach (var p in root.EnumerateObject()) ctx.SetValue(p.Name, Convert(p.Value));
         }
-        return compiled.Render(ctx);
+        try { return compiled.Render(ctx); }
+        catch (InvalidOperationException ex) { throw new DomainException($"Template stopped: {ex.Message}"); }
     }
 
     private static object? Convert(JsonElement e) => e.ValueKind switch

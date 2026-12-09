@@ -161,28 +161,33 @@ public sealed class SqliteMessageRepository : IMessageRepository
     public Task DeleteFromMailboxAsync(EmailAddress mailbox, Guid id, CancellationToken ct = default)
     {
         using var c = Open();
+        using var tx = c.BeginTransaction();
         Exec(c, "DELETE FROM deliveries WHERE mailbox=$mb AND message_id=$id", ("$mb", mailbox.Value), ("$id", id.ToString()));
         DeleteOrphans(c);
+        tx.Commit();
         return Task.CompletedTask;
     }
 
     public Task PurgeMailboxAsync(EmailAddress mailbox, CancellationToken ct = default)
     {
         using var c = Open();
+        using var tx = c.BeginTransaction();
         Exec(c, "DELETE FROM deliveries WHERE mailbox=$mb", ("$mb", mailbox.Value));
         DeleteOrphans(c);
+        tx.Commit();
         return Task.CompletedTask;
     }
 
     public Task PurgeAllAsync(CancellationToken ct = default)
     {
         using var c = Open();
-        Exec(c, "DELETE FROM deliveries; DELETE FROM messages; VACUUM;");
+        Exec(c, "DELETE FROM deliveries; DELETE FROM messages;");
+        try { Exec(c, "VACUUM;"); } catch (SqliteException) { /* busy: space is reclaimed on a later purge */ }
         return Task.CompletedTask;
     }
 
     private static void DeleteOrphans(SqliteConnection c) =>
-        Exec(c, "DELETE FROM messages WHERE id NOT IN (SELECT message_id FROM deliveries)");
+        Exec(c, "DELETE FROM messages WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id=messages.id)");
 
     private static IReadOnlyList<string> Json(string s) => JsonSerializer.Deserialize<List<string>>(s) ?? [];
 }

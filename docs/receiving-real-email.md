@@ -17,8 +17,9 @@ Gmail / SendGrid ──SMTP──▶ MX of devmail.example.com (Cloudflare or Se
 ```
 
 Port 25 never opens. Through the tunnel, the internet can reach **only** `/api/inbound/*`, and
-only with the token. The UI and every other API return 404 to tunneled requests. The server
-detects them by their Host header and by proxy headers such as `X-Forwarded-For` and `Cf-Connecting-Ip`.
+only with the token. The UI and every other API return 404 to tunneled requests. A request is local only if
+it comes from a loopback IP, with a `localhost`/`127.0.0.1` Host header and no proxy headers such as
+`X-Forwarded-For` or `Cf-Connecting-Ip`. Webhook bodies are capped at `Smtp__MaxMessageBytes` (413 above it).
 
 ## Step 1: Get your webhook token
 
@@ -78,8 +79,9 @@ If the server or tunnel is down, the worker rejects the email and the sender get
 
 It accepts the same JSON as SendGrid: `from`, `reply_to`, `subject`, `content`, `headers`,
 `personalizations[].to/cc/bcc/subject/dynamic_template_data/substitutions`.
-It creates one message per personalization and returns `202`. Subjects and content are rendered as
-Liquid using `dynamic_template_data`, so `{{ name }}` placeholders work. A `template_id` that points at a
+It creates one message per personalization and returns `202`. When `dynamic_template_data` is present, subjects and
+content are rendered as Liquid, so `{{ name }}` placeholders work. Handlebars-only syntax such as `{{#if}}` that Liquid can't parse
+is kept as-is. `substitutions` are applied afterwards, as plain text. A `template_id` that points at a
 template stored in SendGrid can't be rendered locally, so the message shows the template ID and data instead.
 The mock only answers requests made from your own machine.
 

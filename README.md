@@ -45,9 +45,12 @@ Setup guides for each OS: [Ubuntu](docs/running-ubuntu.md) and [Windows](docs/ru
 - **Liquid templates.** The subject and body are rendered as [Liquid](https://shopify.github.io/liquid/)
   using a JSON model. **Preview** shows the result without sending it.
 - **Themes:** Default, Green & White, Black & Blue. Your choice is saved in the browser.
-- **Safe HTML display.** Email HTML is shown in a sandboxed iframe, so scripts don't run.
-- **Local only.** Both servers bind to `127.0.0.1`. Requests that come through a tunnel can reach only the
-  token-protected `/api/inbound/*` webhooks, never the UI.
+- **Safe HTML display.** Email HTML is shown in a sandboxed iframe with a strict Content-Security-Policy.
+  Scripts don't run, and remote images, CSS and fonts (tracking pixels) don't load.
+- **Local only.** Both servers bind to `127.0.0.1`. A request counts as local only if it comes from a loopback
+  address, with a local Host header and no tunnel/proxy headers. Anything else (a tunnel, or your LAN if you bind to
+  `0.0.0.0`) can reach only the token-protected `/api/inbound/*` webhooks. Requests from other websites
+  in your browser can't change anything (cross-site requests get 403).
 
 ## Configuration
 
@@ -61,7 +64,8 @@ Set these in `src/TempMail.Web/appsettings.json` or as environment variables (`_
 | `TempMail:PoolSize` | `TempMail__PoolSize` | `1000` |
 | `Smtp:Host` / `Smtp:Port` | `Smtp__Host` / `Smtp__Port` | `127.0.0.1` / `2525` |
 | `Inbound:Token` | `Inbound__Token` | unset: a random token is generated, stored in SQLite, and managed in the UI (⚙ Webhooks). If set, it replaces the stored token at each startup. |
-| `Smtp:MaxMessageBytes` | `Smtp__MaxMessageBytes` | 25 MB |
+| `Smtp:MaxMessageBytes` | `Smtp__MaxMessageBytes` | 25 MB. This also caps webhook request bodies (413 above it). |
+| `Smtp:MaxSessions` | `Smtp__MaxSessions` | `100` concurrent SMTP connections (more get `421`) |
 
 ## HTTP API
 
@@ -96,7 +100,8 @@ dotnet test                       # domain + infrastructure (xUnit)
 cd tests/e2e && npm install && npx playwright install chromium && npx playwright test
 ```
 
-The Playwright suite starts its own server on ports 9100/2626 with a throwaway database.
+The Playwright suite publishes a Release build to `.e2e-build/` and runs it on ports 9100/2626 with a throwaway
+database and the token `e2e-secret-token-0001`. Your own running dev server isn't affected.
 
 ## Layout
 
@@ -108,4 +113,6 @@ src/TempMail.Infrastructure  SQLite repository, SMTP listener, MIME ingestion, L
 src/TempMail.Web             ASP.NET Core minimal API + static UI (wwwroot)
 tests/TempMail.Tests         xUnit
 tests/e2e                    Playwright
+tools/                       Cloudflare Email Worker for receiving real email
+docs/                        domain model, OS setup guides, receiving real email
 ```

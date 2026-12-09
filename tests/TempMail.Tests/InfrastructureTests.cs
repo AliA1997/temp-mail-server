@@ -127,3 +127,37 @@ public sealed class InboundTokenStoreTests : IDisposable
         Assert.NotEqual(before, s.Regenerate());
     }
 }
+
+public class SmtpLineReaderTests
+{
+    private static SmtpLineReader R(string s) => new(new MemoryStream(System.Text.Encoding.Latin1.GetBytes(s)));
+
+    [Fact]
+    public async Task Only_crlf_ends_a_line_so_bare_lf_dot_cannot_end_data()
+    {
+        var r = R("a\n.\nb\r\n.\r\n");
+        var (s1, l1) = await r.ReadLineAsync(100, default);
+        Assert.Equal(SmtpLineReader.Status.Ok, s1);
+        Assert.Equal("a\n.\nb", System.Text.Encoding.Latin1.GetString(l1)); // bytes kept as sent
+        var (_, l2) = await r.ReadLineAsync(100, default);
+        Assert.Equal(".", System.Text.Encoding.Latin1.GetString(l2));
+    }
+
+    [Fact]
+    public async Task Overlong_line_is_reported_and_reader_recovers()
+    {
+        var r = R(new string('x', 5000) + "\r\nNOOP\r\n");
+        Assert.Equal(SmtpLineReader.Status.TooLong, (await r.ReadLineAsync(1000, default)).Status);
+        Assert.Equal("NOOP", System.Text.Encoding.Latin1.GetString((await r.ReadLineAsync(1000, default)).Line));
+    }
+
+    [Fact]
+    public async Task Eof_is_reported() => Assert.Equal(SmtpLineReader.Status.Eof, (await R("").ReadLineAsync(10, default)).Status);
+}
+
+public class TemplateLimitTests
+{
+    [Fact]
+    public void Runaway_loop_is_stopped_with_domain_error() =>
+        Assert.Throws<DomainException>(() => new FluidTemplateRenderer().Render("{% for i in (1..100000000) %}x{% endfor %}", null));
+}

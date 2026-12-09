@@ -14,6 +14,8 @@ builder.Services.AddSingleton<ITemplateRenderer, FluidTemplateRenderer>();
 builder.Services.AddSingleton<MessageIngestor>(sp => new MessageIngestor(sp.GetRequiredService<IMessageRepository>()));
 builder.Services.AddSingleton<ComposeService>();
 builder.Services.AddSingleton(smtp);
+// Webhooks are internet-facing: cap bodies at the message limit (+ form overhead) instead of Kestrel's 30 MB default.
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o => o.MultipartBodyLengthLimit = smtp.MaxMessageBytes + 1024 * 1024);
 builder.Services.AddHostedService<SmtpListener>();
 builder.Services.AddSingleton<SendGridTranslator>();
 var inboundTokens = new InboundTokenStore(dbPath, cfg["Inbound:Token"]);
@@ -21,16 +23,27 @@ builder.Services.AddSingleton(inboundTokens);
 
 var app = builder.Build();
 
-// Tunnel guard: non-localhost requests may only reach /api/inbound/* (token checked there).
+// Tunnel guard: only loopback connections with a local Host and no proxy headers count as local.
+// Everything else (tunnels, LAN when bound to 0.0.0.0) may only reach /api/inbound/* (token checked there).
 app.Use(async (ctx, next) =>
 {
-    if (!InboundAccessPolicy.IsLocalRequest(ctx.Request.Host.Host, h => ctx.Request.Headers.ContainsKey(h)) && !InboundAccessPolicy.IsInboundPath(ctx.Request.Path))
+    var req = ctx.Request;
+    var local = InboundAccessPolicy.IsLocalRequest(ctx.Connection.RemoteIpAddress, req.Host.Host, h => req.Headers.ContainsKey(h));
+    if (!local && !InboundAccessPolicy.IsInboundPath(req.Path))
     {
         ctx.Response.StatusCode = 404;
         return;
     }
+    // CSRF: a page on another site must not change local state (e.g. regenerate the token, purge mail).
+    if (!HttpMethods.IsGet(req.Method) && !HttpMethods.IsHead(req.Method) && !InboundAccessPolicy.IsInboundPath(req.Path)
+        && InboundAccessPolicy.IsCrossSite(req.Headers["Sec-Fetch-Site"], req.Headers.Origin))
+    {
+        ctx.Response.StatusCode = 403;
+        return;
+    }
     await next();
 });
+
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
@@ -38,6 +51,10 @@ app.UseStaticFiles();
 app.Use(async (ctx, next) =>
 {
     try { await next(); }
+    catch (BadHttpRequestException ex) when (!ctx.Response.HasStarted)
+    {
+        ctx.Response.StatusCode = ex.StatusCode; // e.g. 413 when a webhook body exceeds the limit
+    }
     catch (Exception ex) when (ex is DomainException or MimeKit.ParseException or FormatException)
     {
         ctx.Response.StatusCode = 400;
@@ -118,6 +135,8 @@ bool Authorized(HttpRequest r)
 api.MapPost("/inbound/raw", async (HttpRequest req, MessageIngestor ingestor, CancellationToken ct) =>
 {
     if (!Authorized(req)) return Results.Unauthorized();
+    if (req.ContentLength > smtp.MaxMessageBytes) return Results.StatusCode(413);
+    req.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize = smtp.MaxMessageBytes;
     using var ms = new MemoryStream();
     await req.Body.CopyToAsync(ms, ct);
     var rcpts = req.Headers["X-Envelope-To"].SelectMany(v => (v ?? "").Split(','))
@@ -129,6 +148,9 @@ api.MapPost("/inbound/raw", async (HttpRequest req, MessageIngestor ingestor, Ca
 api.MapPost("/inbound/sendgrid", async (HttpRequest req, SendGridTranslator sg, CancellationToken ct) =>
 {
     if (!Authorized(req)) return Results.Unauthorized();
+    var limit = smtp.MaxMessageBytes + 1024 * 1024;
+    if (req.ContentLength > limit) return Results.StatusCode(413);
+    req.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>()!.MaxRequestBodySize = limit;
     if (!req.HasFormContentType) return Results.BadRequest(new { error = "Expected multipart/form-data." });
     var form = await req.ReadFormAsync(ct);
     var m = await sg.InboundParseAsync(form.ToDictionary(f => f.Key, f => f.Value.ToString()), ct);

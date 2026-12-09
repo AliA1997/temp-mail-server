@@ -16,8 +16,21 @@ public static class InboundAccessPolicy
     /// Local = loopback Host header AND no proxy/tunnel forwarding headers (cloudflared and ngrok
     /// add them even when told to rewrite Host to 127.0.0.1).
     /// </summary>
-    public static bool IsLocalRequest(string host, Func<string, bool> hasHeader) =>
-        host is "localhost" or "127.0.0.1" or "[::1]" && !ForwardingHeaders.Any(hasHeader);
+    public static bool IsLocalRequest(System.Net.IPAddress? remoteIp, string host, Func<string, bool> hasHeader) =>
+        remoteIp is not null && System.Net.IPAddress.IsLoopback(remoteIp)   // Host is caller-controlled; the socket isn't
+        && host is "localhost" or "127.0.0.1" or "[::1]"
+        && !ForwardingHeaders.Any(hasHeader);
+
+    /// <summary>
+    /// CSRF guard for state-changing requests: a browser page on another site can't drive the local API.
+    /// Non-browser clients (curl, SDKs, tests) send neither header and are allowed.
+    /// </summary>
+    public static bool IsCrossSite(string? secFetchSite, string? origin)
+    {
+        if (!string.IsNullOrEmpty(secFetchSite)) return secFetchSite is not ("same-origin" or "none");
+        if (string.IsNullOrEmpty(origin)) return false;
+        return !Uri.TryCreate(origin, UriKind.Absolute, out var o) || o.Host is not ("localhost" or "127.0.0.1" or "[::1]");
+    }
 
     public static bool IsInboundPath(string path) =>
         path.StartsWith("/api/inbound/", StringComparison.OrdinalIgnoreCase);

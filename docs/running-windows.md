@@ -39,6 +39,12 @@ Send-MailMessage -SmtpServer 127.0.0.1 -Port 2525 -From me@myapp.dev -To demo@te
 
 (`Send-MailMessage` is deprecated but still works in Windows PowerShell 5.1 for local testing.)
 
+## Receiving real email (optional)
+
+To receive email from Gmail, Outlook or SendGrid, follow [receiving-real-email.md](receiving-real-email.md).
+It uses your own domain → Cloudflare Email Routing or SendGrid Inbound Parse → an HTTPS tunnel. The webhook token is
+created on first start. To view, copy, change or regenerate it, open **⚙ Webhooks** in the UI.
+
 ## Notes
 
 - Change the ports with environment variables: `$env:Smtp__Port=1025; $env:Urls="http://127.0.0.1:8025"`.

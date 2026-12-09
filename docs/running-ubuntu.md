@@ -66,10 +66,17 @@ smtplib.SMTP("127.0.0.1", 2525).send_message(m)
 PY
 ```
 
+## Receiving real email (optional)
+
+To receive email from Gmail, Outlook or SendGrid, follow [receiving-real-email.md](receiving-real-email.md).
+It uses your own domain → Cloudflare Email Routing or SendGrid Inbound Parse → an HTTPS tunnel. The webhook token is
+created on first start. To view, copy, change or regenerate it, open **⚙ Webhooks** in the UI.
+
 ## Notes
 
 - Ports below 1024 need root. Keep 2525, or set `Smtp__Port=1025`.
 - Docker containers can't reach `127.0.0.1` on the host. If you really need that, set
   `Smtp__Host=0.0.0.0`, but only on a trusted machine with the port firewalled (`sudo ufw deny 2525`
-  from outside). The tool has no authentication.
+  from outside). SMTP has no authentication and isn't protected by the webhook token. To get mail from the internet,
+  use the tunnel setup in [receiving-real-email.md](receiving-real-email.md) instead.
 - To wipe everything, stop the server and delete `data/tempmail.db*`, or click **Delete all mail**.

@@ -49,9 +49,27 @@ Nothing is ever relayed out.
 7. Deleting from one mailbox never affects another mailbox's copy.
 8. Mail arrives through four channels: local SMTP, the SendGrid v3 mock, the raw webhook and the SendGrid Parse webhook.
    All of them go through `MessageIngestor`, so threading, Cc/Bcc and storage work the same for each.
-9. A request counts as local only if its Host is loopback *and* it has no proxy/tunnel forwarding headers.
+9. A request counts as local only if it comes from a loopback IP, its Host is loopback, *and* it has no proxy/tunnel forwarding headers.
    Requests that aren't local may only reach `/api/inbound/*`, and only with the configured token. The token is generated on first run (32 random bytes, base64url), stored in the SQLite `settings` table and
    changeable only from the local UI. A configured `Inbound__Token` replaces it at startup.
+
+10. Requests that change state (anything except GET/HEAD) and that a browser marks as cross-site (`Sec-Fetch-Site`/`Origin`)
+    are rejected with 403. Webhooks are exempt, because they are authenticated by the token.
+11. SMTP ends a line only at CRLF. A bare `\n` is data, so `\n.\n` can't end DATA (no SMTP smuggling), and the raw bytes are
+    stored exactly as sent. Command lines over 1000 bytes get `500`. Idle sessions close after 2 minutes. A failed
+    message gets `554` but the session continues.
+12. Liquid rendering is limited (1M steps, 5 MB output). Hitting a limit is a domain error (400), never a hang.
+13. The SendGrid mock renders Liquid only when `dynamic_template_data` is present. Text that isn't valid Liquid (such as Handlebars
+    `{{#if}}`) is kept literally, and `substitutions` are applied after rendering.
+
+## Known gaps
+
+- `MessageIngestor` and `ComposeService` are application services, but they live in `TempMail.Infrastructure`. They depend
+  directly on MimeKit. Moving them into a `TempMail.Application` project behind an `IMimeParser` port would make the use
+  cases testable without infrastructure.
+- SendGrid Inbound Parse without "raw" mode: the `email` form field is decoded by ASP.NET and re-encoded as UTF-8, so
+  8-bit parts in other charsets may be garbled. Turn on **POST the raw, full MIME message** (recommended in the guide).
+- The repository is synchronous ADO.NET behind `Task` signatures. That's fine for one local user.
 
 ## Storage (SQLite)
 
@@ -59,6 +77,7 @@ Nothing is ever relayed out.
 messages(id PK, message_id, in_reply_to, refs, thread_id, from_addr, to_json, cc_json,
          subject, text_body, html_body, raw BLOB, received_ticks, size)
 deliveries(mailbox, message_id → messages.id, seen, PK(mailbox, message_id))
+settings(key PK, value)            -- inbound.token
 ```
 
 ## Compared with Inbucket

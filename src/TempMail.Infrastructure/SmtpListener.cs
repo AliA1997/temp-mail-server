@@ -12,6 +12,7 @@ public sealed class SmtpOptions
     public string Host { get; set; } = "127.0.0.1";
     public int Port { get; set; } = 2525;
     public int MaxMessageBytes { get; set; } = 25 * 1024 * 1024;
+    public int MaxSessions { get; set; } = 100;
 }
 
 /// <summary>
@@ -20,6 +21,11 @@ public sealed class SmtpOptions
 /// </summary>
 public sealed class SmtpListener(SmtpOptions options, MessageIngestor ingestor, ILogger<SmtpListener> log) : BackgroundService
 {
+    private const int MaxCommandLine = 1000;      // RFC 5321 §4.5.3.1.4 (512) with headroom
+    private const int MaxDataLine = 1024 * 1024;  // generous: base64 bodies are short lines anyway
+    private static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(2);
+    private readonly SemaphoreSlim _sessions = new(options.MaxSessions, options.MaxSessions);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var listener = new TcpListener(IPAddress.Parse(options.Host), options.Port);
@@ -30,27 +36,55 @@ public sealed class SmtpListener(SmtpOptions options, MessageIngestor ingestor, 
             while (!stoppingToken.IsCancellationRequested)
             {
                 var client = await listener.AcceptTcpClientAsync(stoppingToken);
-                _ = Task.Run(() => HandleAsync(client, stoppingToken), stoppingToken);
+                if (!_sessions.Wait(0))
+                {
+                    _ = RejectBusyAsync(client);
+                    continue;
+                }
+                _ = Task.Run(async () =>
+                {
+                    try { await HandleAsync(client, stoppingToken); }
+                    finally { _sessions.Release(); }
+                }, stoppingToken);
             }
         }
         catch (OperationCanceledException) { }
         finally { listener.Stop(); }
     }
 
-    private async Task HandleAsync(TcpClient client, CancellationToken ct)
+    private static async Task RejectBusyAsync(TcpClient client)
     {
         using var _ = client;
-        client.ReceiveTimeout = 60_000;
+        try { await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes("421 Too many connections, try again later\r\n")); }
+        catch (Exception ex) when (ex is IOException or SocketException) { }
+    }
+
+    private async Task HandleAsync(TcpClient client, CancellationToken stoppingToken)
+    {
+        using var _ = client;
         var stream = client.GetStream();
-        var reader = new StreamReader(stream, Encoding.Latin1);
+        var reader = new SmtpLineReader(stream);
         var writer = new StreamWriter(stream, Encoding.ASCII) { NewLine = "\r\n", AutoFlush = true };
         string? from = null;
         var rcpts = new List<EmailAddress>();
+
+        // Every read gets a fresh idle timeout, linked to host shutdown.
+        async Task<(SmtpLineReader.Status, byte[])> Read(int max)
+        {
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            idle.CancelAfter(IdleTimeout);
+            return await reader.ReadLineAsync(max, idle.Token);
+        }
+
         try
         {
             await writer.WriteLineAsync("220 temp-mail-server ESMTP ready");
-            while (await reader.ReadLineAsync(ct) is { } line)
+            while (true)
             {
+                var (status, bytes) = await Read(MaxCommandLine);
+                if (status == SmtpLineReader.Status.Eof) return;
+                if (status == SmtpLineReader.Status.TooLong) { await writer.WriteLineAsync("500 Line too long"); continue; }
+                var line = Encoding.Latin1.GetString(bytes);
                 var verb = line.Length >= 4 ? line[..4].ToUpperInvariant() : line.ToUpperInvariant();
                 switch (verb)
                 {
@@ -66,19 +100,29 @@ public sealed class SmtpListener(SmtpOptions options, MessageIngestor ingestor, 
                         await writer.WriteLineAsync("250 OK"); break;
                     case "RCPT":
                         if (from is null) { await writer.WriteLineAsync("503 MAIL first"); break; }
+                        if (rcpts.Count >= 1000) { await writer.WriteLineAsync("452 Too many recipients"); break; }
                         if (EmailAddress.TryParse(Arg(line), out var a)) { rcpts.Add(a!); await writer.WriteLineAsync("250 OK"); }
                         else await writer.WriteLineAsync("501 Bad recipient address");
                         break;
                     case "DATA":
                         if (rcpts.Count == 0) { await writer.WriteLineAsync("503 RCPT first"); break; }
                         await writer.WriteLineAsync("354 End data with <CR><LF>.<CR><LF>");
-                        var data = await ReadDataAsync(reader, ct);
-                        if (data is null) { await writer.WriteLineAsync("552 Message too large"); }
+                        var (ok, data) = await ReadDataAsync(Read);
+                        if (!ok) await writer.WriteLineAsync("552 Message too large");
                         else
                         {
-                            var msg = await ingestor.IngestAsync(data, rcpts, ct);
-                            log.LogInformation("Received {Subject} for {Count} mailbox(es)", msg.Subject, rcpts.Count);
-                            await writer.WriteLineAsync($"250 OK queued as {msg.Id}");
+                            // A failed message must not kill the session: later pipelined messages still go through.
+                            try
+                            {
+                                var msg = await ingestor.IngestAsync(data!, rcpts, stoppingToken);
+                                log.LogInformation("Received {Subject} for {Count} mailbox(es)", msg.Subject, rcpts.Count);
+                                await writer.WriteLineAsync($"250 OK queued as {msg.Id}");
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException and not IOException)
+                            {
+                                log.LogWarning(ex, "Could not store SMTP message");
+                                await writer.WriteLineAsync("554 Transaction failed: message could not be stored");
+                            }
                         }
                         from = null; rcpts.Clear();
                         break;
@@ -89,12 +133,11 @@ public sealed class SmtpListener(SmtpOptions options, MessageIngestor ingestor, 
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException) { }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
         {
-            log.LogWarning(ex, "SMTP session failed");
-            try { await writer.WriteLineAsync("554 Transaction failed"); } catch { }
+            try { await writer.WriteLineAsync("421 Idle timeout, closing connection"); } catch { }
         }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException) { }
     }
 
     private static string Arg(string line)
@@ -106,17 +149,23 @@ public sealed class SmtpListener(SmtpOptions options, MessageIngestor ingestor, 
         return v.Trim('<', '>');
     }
 
-    private async Task<byte[]?> ReadDataAsync(StreamReader reader, CancellationToken ct)
+    /// <summary>Reads DATA up to the CRLF.CRLF terminator, undoing dot-stuffing. Bytes are kept as sent.</summary>
+    private async Task<(bool Ok, byte[]? Data)> ReadDataAsync(Func<int, Task<(SmtpLineReader.Status, byte[])>> read)
     {
-        var sb = new StringBuilder();
+        using var ms = new MemoryStream();
         var tooBig = false;
-        while (await reader.ReadLineAsync(ct) is { } line)
+        while (true)
         {
-            if (line == ".") break;
+            var (status, line) = await read(MaxDataLine);
+            if (status == SmtpLineReader.Status.Eof) throw new IOException("Connection closed during DATA.");
+            if (status == SmtpLineReader.Status.TooLong) { tooBig = true; continue; }
+            if (line is [(byte)'.']) break;
             if (tooBig) continue;
-            sb.Append(line.StartsWith("..") ? line[1..] : line).Append("\r\n");
-            if (sb.Length > options.MaxMessageBytes) tooBig = true;
+            var start = line.Length > 0 && line[0] == (byte)'.' ? 1 : 0;
+            ms.Write(line, start, line.Length - start);
+            ms.Write("\r\n"u8);
+            if (ms.Length > options.MaxMessageBytes) { tooBig = true; ms.SetLength(0); }
         }
-        return tooBig ? null : Encoding.Latin1.GetBytes(sb.ToString());
+        return tooBig ? (false, null) : (true, ms.ToArray());
     }
 }

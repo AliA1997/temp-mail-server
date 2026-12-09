@@ -48,7 +48,21 @@ public class InboundAccessPolicyTests
     [InlineData("127.0.0.1", "Cf-Connecting-Ip", false)]
     public void Local_only_when_loopback_and_not_forwarded(string host, string? header, bool expected) =>
         Assert.Equal(expected, TempMail.Infrastructure.InboundAccessPolicy.IsLocalRequest(
-            host, h => string.Equals(h, header, StringComparison.OrdinalIgnoreCase)));
+            System.Net.IPAddress.Loopback, host, h => string.Equals(h, header, StringComparison.OrdinalIgnoreCase)));
+
+    [Fact]
+    public void Lan_client_spoofing_localhost_host_is_not_local() =>
+        Assert.False(TempMail.Infrastructure.InboundAccessPolicy.IsLocalRequest(
+            System.Net.IPAddress.Parse("192.168.1.50"), "localhost", _ => false));
+
+    [Theory]
+    [InlineData(null, null, false)]                       // curl / SDK
+    [InlineData("same-origin", null, false)]
+    [InlineData("cross-site", null, true)]
+    [InlineData(null, "https://evil.example", true)]
+    [InlineData(null, "http://127.0.0.1:9000", false)]
+    public void Cross_site_detection(string? fetchSite, string? origin, bool expected) =>
+        Assert.Equal(expected, TempMail.Infrastructure.InboundAccessPolicy.IsCrossSite(fetchSite, origin));
 
     [Fact]
     public void Empty_token_disables_webhooks() =>

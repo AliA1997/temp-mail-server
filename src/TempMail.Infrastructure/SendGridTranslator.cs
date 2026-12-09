@@ -45,8 +45,15 @@ public sealed class SendGridTranslator(MessageIngestor ingestor, ITemplateRender
             var model = p.DynamicTemplateData is { ValueKind: JsonValueKind.Object } d ? d.GetRawText() : null;
             string R(string s)
             {
-                foreach (var (k, v) in p.Substitutions ?? []) s = s.Replace(k, v);
-                return renderer.Render(s, model); // Liquid; {{var}} also covers SendGrid's Handlebars basics
+                // Like SendGrid: only templated when dynamic_template_data is given. Liquid covers the
+                // Handlebars basics ({{var}}); Handlebars-only syntax ({{#if}}) is kept literally.
+                if (model is not null)
+                {
+                    try { s = renderer.Render(s, model); }
+                    catch (DomainException) { /* not Liquid-compatible: keep the text as sent */ }
+                }
+                foreach (var (k, v) in p.Substitutions ?? []) s = s.Replace(k, v); // after rendering: values are data
+                return s;
             }
 
             var mime = new MimeMessage { Subject = R(p.Subject ?? req.Subject ?? "(no subject)") };
