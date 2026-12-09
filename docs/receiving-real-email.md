@@ -85,10 +85,11 @@ The mock only answers requests made from your own machine.
 
 ```js
 // Node (@sendgrid/mail)
-const sg = require('@sendgrid/mail');
-sg.setApiKey('SG.local-dev');
-sg.setClient(Object.assign(require('@sendgrid/client'), {}));
-require('@sendgrid/client').setDefaultRequest('baseUrl', 'http://127.0.0.1:9000');
+const sgMail = require('@sendgrid/mail');
+const client = require('@sendgrid/client');
+client.setApiKey('SG.local-dev');
+client.setDefaultRequest('baseUrl', 'http://127.0.0.1:9000');
+sgMail.setClient(client);
 ```
 ```csharp
 // C# (SendGrid NuGet)
@@ -96,7 +97,7 @@ var client = new SendGridClient(new SendGridClientOptions { ApiKey = "SG.local-d
 ```
 ```python
 # Python (sendgrid)
-sg = SendGridAPIClient("SG.local-dev"); sg.client._host = "http://127.0.0.1:9000"
+sg = SendGridAPIClient(api_key="SG.local-dev", host="http://127.0.0.1:9000")
 ```
 
 ## Webhook reference
