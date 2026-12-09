@@ -33,6 +33,7 @@ Nothing is ever relayed out.
 | Adapter | `SmtpListener`: receive-only SMTP | `src/TempMail.Infrastructure/SmtpListener.cs` |
 | Anti-corruption layer | `SendGridTranslator`: SendGrid v3 mail/send and Inbound Parse → MIME + envelope | `src/TempMail.Infrastructure/SendGridTranslator.cs` |
 | Policy | `InboundAccessPolicy`: which requests count as local, and the webhook token check | `src/TempMail.Infrastructure/InboundAccessPolicy.cs` |
+| Adapter | `InboundTokenStore`: generates, stores, validates and rotates the webhook token | `src/TempMail.Infrastructure/InboundTokenStore.cs` |
 | Adapter | HTTP API + UI | `src/TempMail.Web` |
 
 ## Rules (invariants)
@@ -49,7 +50,8 @@ Nothing is ever relayed out.
 8. Mail arrives through four channels: local SMTP, the SendGrid v3 mock, the raw webhook and the SendGrid Parse webhook.
    All of them go through `MessageIngestor`, so threading, Cc/Bcc and storage work the same for each.
 9. A request counts as local only if its Host is loopback *and* it has no proxy/tunnel forwarding headers.
-   Requests that aren't local may only reach `/api/inbound/*`, and only with the configured token. An empty token turns the webhooks off.
+   Requests that aren't local may only reach `/api/inbound/*`, and only with the configured token. The token is generated on first run (32 random bytes, base64url), stored in the SQLite `settings` table and
+   changeable only from the local UI. A configured `Inbound__Token` replaces it at startup.
 
 ## Storage (SQLite)
 

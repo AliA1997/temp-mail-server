@@ -85,3 +85,45 @@ public sealed class InfrastructureTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 }
+
+public sealed class InboundTokenStoreTests : IDisposable
+{
+    private readonly string _db = Path.Combine(Path.GetTempPath(), $"tok-{Guid.NewGuid():N}.db");
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        foreach (var f in new[] { _db, _db + "-wal", _db + "-shm" }) File.Delete(f);
+    }
+
+    [Fact]
+    public void Generates_default_token_and_persists_it()
+    {
+        var first = new InboundTokenStore(_db, null);
+        Assert.Matches("^[A-Za-z0-9_-]{43}$", first.Current);
+        Assert.False(first.ConfiguredExternally);
+        Assert.Equal(first.Current, new InboundTokenStore(_db, null).Current);
+    }
+
+    [Fact]
+    public void User_set_token_survives_restart_and_config_overrides_it()
+    {
+        new InboundTokenStore(_db, null).Set("user-chosen-token-1234");
+        Assert.Equal("user-chosen-token-1234", new InboundTokenStore(_db, "").Current);
+        var cfg = new InboundTokenStore(_db, "configured-token-5678x");
+        Assert.True(cfg.ConfiguredExternally);
+        Assert.Equal("configured-token-5678x", cfg.Current);
+    }
+
+    [Theory]
+    [InlineData("short")] [InlineData("has spaces in the token")] [InlineData("bad&chars=in?token!!")]
+    public void Rejects_unsafe_tokens(string t) =>
+        Assert.Throws<DomainException>(() => new InboundTokenStore(_db, null).Set(t));
+
+    [Fact]
+    public void Regenerate_changes_token()
+    {
+        var s = new InboundTokenStore(_db, null);
+        var before = s.Current;
+        Assert.NotEqual(before, s.Regenerate());
+    }
+}

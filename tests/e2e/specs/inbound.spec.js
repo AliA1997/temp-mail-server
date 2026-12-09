@@ -2,7 +2,7 @@
 const { test, expect } = require('@playwright/test');
 
 const uid = () => Math.random().toString(36).slice(2, 8);
-const TOKEN = 'e2e-secret';
+const TOKEN = 'e2e-secret-token-0001';
 
 test('Cloudflare-style raw webhook delivers a real Gmail-like message (token required)', async ({ request, page }) => {
   const box = `real-${uid()}@mail.example.com`;

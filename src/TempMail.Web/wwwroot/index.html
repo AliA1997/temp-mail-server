@@ -12,6 +12,7 @@
   <h1>📬 Temp Mail Server</h1>
   <span id="smtp-info" class="muted"></span>
   <div class="spacer"></div>
+  <button id="settings-btn" title="Webhook settings">⚙ Webhooks</button>
   <button id="compose-btn" class="primary">Compose</button>
   <label>Theme
     <select id="theme-select" aria-label="Theme">
@@ -93,6 +94,29 @@
       <button type="submit" class="primary" id="send-btn">Send</button>
     </div>
     <iframe id="preview" sandbox="" title="Preview" hidden></iframe>
+  </form>
+</dialog>
+<dialog id="settings">
+  <form id="settings-form" method="dialog" class="stack">
+    <h2>Inbound webhook token</h2>
+    <p class="muted">Protects <code>/api/inbound/*</code>, the only endpoints reachable through a tunnel, so real email
+      (Cloudflare Email Routing, SendGrid Inbound Parse) can be delivered here. See docs/receiving-real-email.md.</p>
+    <label for="token-input">Token</label>
+    <div class="row">
+      <input id="token-input" type="password" autocomplete="off" spellcheck="false" style="flex:1;font-family:monospace">
+      <button type="button" id="token-show">Show</button>
+      <button type="button" id="token-copy">Copy</button>
+    </div>
+    <p id="token-env-warning" class="error" hidden>Inbound__Token is set in config or the environment and replaces this value when the server restarts.</p>
+    <label>Cloudflare worker <code>INBOUND_URL</code> path <input id="raw-path" readonly></label>
+    <label>SendGrid Inbound Parse URL path <input id="sg-path" readonly></label>
+    <p id="settings-error" class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" id="token-regenerate" class="danger">Regenerate</button>
+      <div class="spacer"></div>
+      <button type="button" id="settings-close">Close</button>
+      <button type="submit" class="primary" id="token-save">Save</button>
+    </div>
   </form>
 </dialog>
 <div id="toast" role="status"></div>

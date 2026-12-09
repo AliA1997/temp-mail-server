@@ -3,12 +3,6 @@ using System.Text;
 
 namespace TempMail.Infrastructure;
 
-public sealed class InboundOptions
-{
-    /// <summary>Shared secret for internet-facing webhooks. Empty = webhooks disabled.</summary>
-    public string Token { get; set; } = "";
-}
-
 /// <summary>
 /// Access rule: the UI and local APIs are reachable only via localhost. A request that arrives with
 /// any other Host (i.e. through a cloudflared/ngrok tunnel) may only hit /api/inbound/* with the token.

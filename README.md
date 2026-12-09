@@ -60,7 +60,7 @@ Set these in `src/TempMail.Web/appsettings.json` or as environment variables (`_
 | `TempMail:Domain` | `TempMail__Domain` | `tempmail.local` |
 | `TempMail:PoolSize` | `TempMail__PoolSize` | `1000` |
 | `Smtp:Host` / `Smtp:Port` | `Smtp__Host` / `Smtp__Port` | `127.0.0.1` / `2525` |
-| `Inbound:Token` | `Inbound__Token` | empty (webhooks disabled) |
+| `Inbound:Token` | `Inbound__Token` | unset: a random token is generated, stored in SQLite, and managed in the UI (⚙ Webhooks). If set, it replaces the stored token at each startup. |
 | `Smtp:MaxMessageBytes` | `Smtp__MaxMessageBytes` | 25 MB |
 
 ## HTTP API
@@ -80,6 +80,8 @@ Set these in `src/TempMail.Web/appsettings.json` or as environment variables (`_
 | GET | `/api/threads/{threadId}` | Whole conversation, oldest first |
 | POST | `/api/send` | Compose: `{from,to[],cc[],bcc[],subject,body,isHtml,model,replyToMessageId}` |
 | POST | `/api/templates/render` | `{template, model}` → `{output}` |
+| GET/PUT | `/api/settings/inbound` | Show or set the webhook token (local only) |
+| POST | `/api/settings/inbound/regenerate` | New random token (local only) |
 | POST | `/v3/mail/send` | SendGrid v3 mock (local only) → 202 |
 | POST | `/api/inbound/raw` | Internet webhook: raw MIME (token required) |
 | POST | `/api/inbound/sendgrid` | SendGrid Inbound Parse webhook (token required) |

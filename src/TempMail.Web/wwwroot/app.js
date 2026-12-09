@@ -173,3 +173,30 @@ window.addEventListener('hashchange', () => {
   const box = decodeURIComponent(location.hash.slice(1));
   if (box && box !== state.mailbox) { state.message = null; $('#viewer').hidden = true; openMailbox(box); }
 });
+
+// ---- webhook token settings
+function showSettings(s) {
+  $('#token-input').value = s.token;
+  $('#raw-path').value = s.rawPath;
+  $('#sg-path').value = s.sendGridPath;
+  $('#token-env-warning').hidden = !s.configuredExternally;
+  $('#settings-error').textContent = '';
+}
+$('#settings-btn').onclick = async () => { showSettings(await api('/settings/inbound')); $('#settings').showModal(); };
+$('#settings-close').onclick = () => $('#settings').close();
+$('#token-show').onclick = () => {
+  const i = $('#token-input'); const hidden = i.type === 'password';
+  i.type = hidden ? 'text' : 'password'; $('#token-show').textContent = hidden ? 'Hide' : 'Show';
+};
+$('#token-copy').onclick = async () => { await navigator.clipboard?.writeText($('#token-input').value); toast('Token copied'); };
+$('#token-regenerate').onclick = async () => {
+  if (!confirm('Regenerate the token? Existing webhooks stop working until you update them.')) return;
+  showSettings(await api('/settings/inbound/regenerate', { method: 'POST' })); toast('Token regenerated');
+};
+$('#settings-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    showSettings(await api('/settings/inbound', { method: 'PUT', body: JSON.stringify({ token: $('#token-input').value }) }));
+    toast('Token saved');
+  } catch (err) { $('#settings-error').textContent = err.message; }
+});

@@ -24,7 +24,7 @@ module.exports = defineConfig({
       Urls: `http://127.0.0.1:${WEB_PORT}`,
       TempMail__Database: db,
       Smtp__Port: String(SMTP_PORT),
-      Inbound__Token: 'e2e-secret',
+      Inbound__Token: 'e2e-secret-token-0001',
     },
   },
 });

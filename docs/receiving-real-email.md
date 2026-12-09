@@ -20,21 +20,21 @@ Port 25 never opens. Through the tunnel, the internet can reach **only** `/api/i
 only with the token. The UI and every other API return 404 to tunneled requests. The server
 detects them by their Host header and by proxy headers such as `X-Forwarded-For` and `Cf-Connecting-Ip`.
 
-## Step 1: Set a token and start the server
+## Step 1: Get your webhook token
 
-```bash
-# Ubuntu
-export Inbound__Token="$(openssl rand -hex 24)"; echo "$Inbound__Token"
-export TempMail__Domain=devmail.example.com      # random/pool addresses use your real domain
-dotnet run --project src/TempMail.Web
-```
-```powershell
-# Windows
-$env:Inbound__Token = -join ((48..57)+(97..102) | Get-Random -Count 40 | % {[char]$_}); $env:Inbound__Token
-$env:TempMail__Domain = "devmail.example.com"
-dotnet run --project src\TempMail.Web
-```
-If the token is empty, the inbound endpoints always answer 401.
+On first start, the server generates a random token and saves it in its SQLite database, so webhooks
+work right away. Open the UI and click **⚙ Webhooks** to:
+
+- **Show / Copy** the token
+- **Save** your own token (16–200 characters: letters, digits, `-` `_` `.` `~`, so it's safe in a URL)
+- **Regenerate** it, if it leaked (then update the Cloudflare worker or the SendGrid Parse URL)
+
+The dialog also shows the paths to paste into Cloudflare and SendGrid.
+
+Optional: setting `Inbound__Token` in the environment or `appsettings.json` replaces the stored token at **every startup**
+(the dialog warns you when that's the case). Changes made in the UI then last only until the next restart.
+
+To use your real domain for random and pool addresses, set `TempMail__Domain=devmail.example.com` before starting.
 
 ## Step 2: Open a tunnel
 
@@ -111,7 +111,7 @@ sg = SendGridAPIClient(api_key="SG.local-dev", host="http://127.0.0.1:9000")
 
 - This tool stores mail without checking where it came from: there's no spam filter and no SPF/DKIM checks. Use a domain
   that's only for testing, and don't publish its addresses.
-- Keep the token secret. If it leaks, change it (restart with a new `Inbound__Token`) and update the
-  worker or the Parse URL.
+- Keep the token secret. If it leaks, click **⚙ Webhooks → Regenerate** and update the worker or the Parse URL.
+  The token settings themselves can't be reached through the tunnel.
 - Close the tunnel when you're done. Mail sent while it's closed bounces (Cloudflare) or is retried for a
   while and then dropped (SendGrid).

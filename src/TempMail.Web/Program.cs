@@ -8,14 +8,16 @@ var mailDomain = cfg["TempMail:Domain"] ?? "tempmail.local";
 var poolSize = cfg.GetValue("TempMail:PoolSize", 1000);
 var smtp = cfg.GetSection("Smtp").Get<SmtpOptions>() ?? new SmtpOptions();
 
-builder.Services.AddSingleton<IMessageRepository>(new SqliteMessageRepository(cfg["TempMail:Database"] ?? "data/tempmail.db"));
+var dbPath = cfg["TempMail:Database"] ?? "data/tempmail.db";
+builder.Services.AddSingleton<IMessageRepository>(new SqliteMessageRepository(dbPath));
 builder.Services.AddSingleton<ITemplateRenderer, FluidTemplateRenderer>();
 builder.Services.AddSingleton<MessageIngestor>(sp => new MessageIngestor(sp.GetRequiredService<IMessageRepository>()));
 builder.Services.AddSingleton<ComposeService>();
 builder.Services.AddSingleton(smtp);
 builder.Services.AddHostedService<SmtpListener>();
 builder.Services.AddSingleton<SendGridTranslator>();
-var inbound = cfg.GetSection("Inbound").Get<InboundOptions>() ?? new InboundOptions();
+var inboundTokens = new InboundTokenStore(dbPath, cfg["Inbound:Token"]);
+builder.Services.AddSingleton(inboundTokens);
 
 var app = builder.Build();
 
@@ -110,7 +112,7 @@ bool Authorized(HttpRequest r)
     var presented = r.Query["token"].FirstOrDefault();
     var auth = r.Headers.Authorization.ToString();
     if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) presented = auth[7..].Trim();
-    return InboundAccessPolicy.TokenMatches(inbound.Token, presented);
+    return InboundAccessPolicy.TokenMatches(inboundTokens.Current, presented);
 }
 
 api.MapPost("/inbound/raw", async (HttpRequest req, MessageIngestor ingestor, CancellationToken ct) =>
@@ -133,6 +135,18 @@ api.MapPost("/inbound/sendgrid", async (HttpRequest req, SendGridTranslator sg, 
     return Results.Ok(new { m.Id });
 }).DisableAntiforgery();
 
+// ---- Webhook token settings (local UI only; the tunnel guard blocks these paths from outside)
+object TokenView(HttpRequest r) => new
+{
+    token = inboundTokens.Current,
+    configuredExternally = inboundTokens.ConfiguredExternally,
+    rawPath = "/api/inbound/raw",
+    sendGridPath = $"/api/inbound/sendgrid?token={Uri.EscapeDataString(inboundTokens.Current)}",
+};
+api.MapGet("/settings/inbound", (HttpRequest r) => TokenView(r));
+api.MapPut("/settings/inbound", (TokenUpdate body, HttpRequest r) => { inboundTokens.Set(body.Token); return TokenView(r); });
+api.MapPost("/settings/inbound/regenerate", (HttpRequest r) => { inboundTokens.Regenerate(); return TokenView(r); });
+
 // ---- SendGrid v3 mock (localhost only): point the SendGrid SDK's base URL here; any API key works.
 app.MapPost("/v3/mail/send", async (SgMailSend body, SendGridTranslator sg, CancellationToken ct) =>
 {
@@ -142,6 +156,7 @@ app.MapPost("/v3/mail/send", async (SgMailSend body, SendGridTranslator sg, Canc
 
 app.Run();
 
+public sealed record TokenUpdate(string Token);
 public sealed record RenderRequest(string Template, string? Model);
 
 public partial class Program;
