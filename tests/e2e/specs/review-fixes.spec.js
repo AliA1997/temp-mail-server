@@ -78,16 +78,34 @@ test('UI: invalid address shows a message and does not break polling', async ({ 
   expect(errors).toEqual([]);
 });
 
-test('UI: email HTML gets a CSP that blocks remote images', async ({ page }) => {
+test('UI: email HTML loads remote images but never runs scripts', async ({ page }) => {
   const box = `csp-${uid()}@tempmail.local`;
   await page.request.post('/api/send', { data: { from: 'a@app.dev', to: [box], subject: 'img', isHtml: true,
-    body: '<img id="px" src="https://tracker.example/p.gif">' } });
-  const finished = [], blocked = [];
-  page.on('requestfinished', (r) => { if (r.url().includes('tracker.example')) finished.push(r.url()); });
-  page.on('requestfailed', (r) => { if (r.url().includes('tracker.example')) blocked.push(r.failure()?.errorText); });
+    body: '<!DOCTYPE html><html><body><h1 id="h">Hi</h1><img id="px" src="https://cdn.example/p.png"><script>document.title="pwned"</script></body></html>' } });
+  const requested = [];
+  await page.route('https://cdn.example/**', (r) => { requested.push(r.request().url());
+    r.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64') }); });
   await page.goto('/#' + encodeURIComponent(box));
   await page.locator('#message-list li').first().click();
-  await expect(page.frameLocator('#msg-html').locator('#px')).toBeAttached();
-  await expect.poll(() => blocked).toContain('csp'); // Chromium cancels it before any network I/O
-  expect(finished).toEqual([]);
+  const frame = page.frameLocator('#msg-html');
+  await expect(frame.locator('#h')).toHaveCSS('font-weight', '700');
+  await expect.poll(() => requested).toContain('https://cdn.example/p.png');
+  await expect.poll(() => frame.locator('#px').evaluate((i) => i.naturalWidth)).toBe(1);
+  expect(await frame.locator('html').evaluate((h) => h.ownerDocument.compatMode)).toBe('CSS1Compat'); // standards mode
+  expect(await page.title()).not.toBe('pwned');
+});
+
+test('UI: a deleted message disappears and stays gone', async ({ page }) => {
+  const box = `del-${uid()}@tempmail.local`;
+  await page.request.post('/api/send', { data: { from: 'a@app.dev', to: [box, `other-${uid()}@tempmail.local`], subject: 'gone', body: 'x', isHtml: false } });
+  await page.goto('/#' + encodeURIComponent(box));
+  await page.locator('#message-list li').first().click();
+  const id = await page.locator('#message-list li').first().getAttribute('data-id');
+  await page.click('#delete-btn');
+  await expect(page.locator('#viewer')).toBeHidden();
+  await expect(page.locator(`#message-list li[data-id="${id}"]`)).toHaveCount(0);
+  await page.waitForTimeout(3500); // one poll cycle
+  await expect(page.locator('#viewer')).toBeHidden();
+  // still delivered to the other mailbox, but no longer readable through this one
+  expect((await page.request.get(`/api/messages/${id}?mailbox=${encodeURIComponent(box)}`)).status()).toBe(404);
 });

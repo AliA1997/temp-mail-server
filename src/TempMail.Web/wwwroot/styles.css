@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 :root, [data-theme="default"] {
   --bg:#f5f6f8; --panel:#fff; --text:#1d2330; --muted:#6b7280; --border:#dde1e7;
   --accent:#4f46e5; --accent-text:#fff; --hover:#eef0f5; --selected:#e0e7ff; --danger:#dc2626;

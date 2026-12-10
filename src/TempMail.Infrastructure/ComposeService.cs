@@ -38,7 +38,8 @@ public sealed class ComposeService(MessageIngestor ingestor, IMessageRepository 
 
         var body = renderer.Render(req.Body ?? "", req.Model);
         var builder = new BodyBuilder();
-        if (req.IsHtml) builder.HtmlBody = body; else builder.TextBody = body;
+        if (req.IsHtml) { builder.HtmlBody = body; builder.TextBody = HtmlText.ToPlainText(body); }
+        else builder.TextBody = body;
         mime.Body = builder.ToMessageBody();
 
         using var ms = new MemoryStream();

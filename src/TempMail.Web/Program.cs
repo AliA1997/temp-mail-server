@@ -92,7 +92,11 @@ api.MapGet("/messages/{id:guid}", async (Guid id, string? mailbox, IMessageRepos
 {
     var m = await repo.GetAsync(id, ct);
     if (m is null) return Results.NotFound();
-    if (EmailAddress.TryParse(mailbox, out var mb)) await repo.MarkSeenAsync(mb!, id, ct);
+    if (EmailAddress.TryParse(mailbox, out var mb))
+    {
+        if (!m.Recipients.Contains(mb!)) return Results.NotFound(); // deleted from this mailbox
+        await repo.MarkSeenAsync(mb!, id, ct);
+    }
     return Results.Ok(new
     {
         m.Id, m.MessageId, m.InReplyTo, m.ThreadId, m.From, m.To, m.Cc, m.Subject, m.TextBody, m.HtmlBody,
@@ -107,8 +111,12 @@ api.MapDelete("/mailboxes/{address}/messages/{id:guid}", async (string address, 
     return Results.NoContent();
 });
 
-api.MapGet("/threads/{threadId}", async (string threadId, IMessageRepository repo, CancellationToken ct) =>
-    (await repo.GetThreadAsync(threadId, ct)).Select(m => new
+api.MapGet("/threads/{threadId}", async (string threadId, string? mailbox, IMessageRepository repo, CancellationToken ct) =>
+    (await repo.GetThreadAsync(threadId, ct))
+    // A mailbox's thread shows what it received (and still holds) plus what it sent.
+    .Where(m => !EmailAddress.TryParse(mailbox, out var mb) || m.Recipients.Contains(mb!)
+        || (MimeKit.MailboxAddress.TryParse(m.From, out var f) && string.Equals(f.Address, mb!.Value, StringComparison.OrdinalIgnoreCase)))
+    .Select(m => new
     {
         m.Id, m.From, m.To, m.Cc, m.Subject, m.TextBody, m.HtmlBody, m.ReceivedAt,
         Recipients = m.Recipients.Select(r => r.Value),

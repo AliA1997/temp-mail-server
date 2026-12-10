@@ -34,6 +34,31 @@ public sealed class InfrastructureTests : IDisposable
     }
 
     [Fact]
+    public void Liquid_keeps_html_markup_and_does_not_encode_values()
+    {
+        var output = new FluidTemplateRenderer().Render(
+            "<h1 style=\"margin:0\">Hi {{ name }}</h1><p><b>bold</b> <img src=\"{{ img }}\"></p>",
+            """{"name":"Tom & Jerry","img":"https://example.com/a.png?x=1&y=2"}""");
+        Assert.Equal("<h1 style=\"margin:0\">Hi Tom & Jerry</h1><p><b>bold</b> <img src=\"https://example.com/a.png?x=1&y=2\"></p>", output);
+    }
+
+    [Fact]
+    public void Html_body_gets_readable_text_alternative()
+    {
+        var text = HtmlText.ToPlainText("<html><head><style>h1{color:red}</style></head><body><h1>Welcome</h1><p>Hi <b>Ada</b> &amp; co</p><ul><li>One</li><li>Two</li></ul></body></html>");
+        Assert.Equal("Welcome\n\nHi Ada & co\n\n• One\n• Two", text);
+    }
+
+    [Fact]
+    public async Task Html_send_stores_html_and_text_parts()
+    {
+        var m = await _compose.SendAsync(new SendRequest("s@app.dev", ["a@t.local"], null, null,
+            "S", "<h2>{{ t }}</h2>", true, """{"t":"Title"}""", null));
+        Assert.Equal("<h2>Title</h2>", m.HtmlBody?.Trim());
+        Assert.Equal("Title", m.TextBody?.Trim());
+    }
+
+    [Fact]
     public void Liquid_bad_json_is_domain_error() =>
         Assert.Throws<DomainException>(() => new FluidTemplateRenderer().Render("x", "{not json"));
 

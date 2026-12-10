@@ -46,7 +46,7 @@ Setup guides for each OS: [Ubuntu](docs/running-ubuntu.md) and [Windows](docs/ru
   using a JSON model. **Preview** shows the result without sending it.
 - **Themes:** Default, Green & White, Black & Blue. Your choice is saved in the browser.
 - **Safe HTML display.** Email HTML is shown in a sandboxed iframe with a strict Content-Security-Policy.
-  Scripts don't run, and remote images, CSS and fonts (tracking pixels) don't load.
+  Scripts don't run; remote images, stylesheets and fonts load like in a normal mail client (so tracking pixels do too).
 - **Local only.** Both servers bind to `127.0.0.1`. A request counts as local only if it comes from a loopback
   address, with a local Host header and no tunnel/proxy headers. Anything else (a tunnel, or your LAN if you bind to
   `0.0.0.0`) can reach only the token-protected `/api/inbound/*` webhooks. Requests from other websites

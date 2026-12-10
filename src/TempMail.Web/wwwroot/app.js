@@ -20,9 +20,21 @@ function toast(text) {
   const t = $('#toast'); t.textContent = text; t.classList.add('show');
   setTimeout(() => t.classList.remove('show'), 1800);
 }
-const EMAIL_CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: cid:; style-src \'unsafe-inline\'; font-src data:">';
+// Scripts stay blocked (the iframe is also sandboxed); remote images, stylesheets and fonts load like in a mail client.
+const EMAIL_CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: cid: http: https:; style-src \'unsafe-inline\' http: https:; font-src data: http: https:">';
+const BASE_STYLE = '<style>body{margin:8px;font-family:system-ui,sans-serif;overflow-wrap:anywhere}pre{white-space:pre-wrap}img{max-width:100%;height:auto}</style>';
 const escapeHtml = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-const safeDoc = (html) => EMAIL_CSP + html;
+// Put the CSP inside <head> and keep any <!DOCTYPE> first, so the email renders in standards mode.
+function safeDoc(html) {
+  const head = EMAIL_CSP + BASE_STYLE;
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  const rest = doctype ? html.slice(doctype[0].length) : html;
+  const withHead = /<head[^>]*>/i.test(rest) ? rest.replace(/<head[^>]*>/i, (h) => h + head)
+    : /<html[^>]*>/i.test(rest) ? rest.replace(/<html[^>]*>/i, (h) => h + '<head>' + head + '</head>')
+    : '<head>' + head + '</head><body>' + rest + '</body>';
+  return (doctype ? doctype[0] : '<!DOCTYPE html>') + withHead;
+}
+function closeViewer() { openSeq++; state.message = null; $('#viewer').hidden = true; }
 const fmt = (d) => new Date(d).toLocaleString();
 const list = (s) => s.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
 
@@ -48,7 +60,7 @@ const ADDRESS_RE = /^[^\s@<>]+@[^\s@<>]+$/;
 async function openMailbox(address) {
   const box = address.trim().toLowerCase();
   if (!ADDRESS_RE.test(box)) { toast('Not a valid email address'); return; }
-  if (box !== state.mailbox) { state.message = null; $('#viewer').hidden = true; }
+  if (box !== state.mailbox) closeViewer();
   state.mailbox = box;
   $('#mailbox-input').value = state.mailbox;
   $('#current-mailbox').textContent = state.mailbox;
@@ -70,6 +82,8 @@ async function loadMessages() {
     li.onclick = () => openMessage(m.id);
     return li;
   }));
+  // The open message was deleted (here, in another tab, or by a purge): stop showing it.
+  if (state.message && !msgs.some((m) => m.id === state.message.id)) closeViewer();
   if (!msgs.length) $('#message-list').append(el('li', { className: 'muted', textContent: 'No messages yet.' }));
 }
 
@@ -77,7 +91,9 @@ async function loadMessages() {
 let openSeq = 0;
 async function openMessage(id) {
   const seq = ++openSeq;
-  const m = await api(`/messages/${id}?mailbox=${encodeURIComponent(state.mailbox)}`);
+  let m;
+  try { m = await api(`/messages/${id}?mailbox=${encodeURIComponent(state.mailbox)}`); }
+  catch (e) { if (seq === openSeq) { closeViewer(); toast(e.message === 'Not Found' ? 'Message was deleted' : e.message); loadMessages(); } return; }
   if (seq !== openSeq) return; // a newer click won
   state.message = m;
   $('#viewer').hidden = false;
@@ -89,14 +105,19 @@ async function openMessage(id) {
   $('#raw-link').href = `/api/messages/${m.id}/raw`;
   $('#msg-html').srcdoc = safeDoc(m.htmlBody ?? `<pre>${escapeHtml(m.textBody ?? '')}</pre>`);
   $('#msg-text').textContent = m.textBody ?? '(no text part)';
-  const thread = await api(`/threads/${encodeURIComponent(m.threadId)}`);
+  const thread = await api(`/threads/${encodeURIComponent(m.threadId)}?mailbox=${encodeURIComponent(state.mailbox)}`);
   if (seq !== openSeq) return;
   $('#thread-count').textContent = thread.length;
   $('#thread-list').replaceChildren(...thread.map((t) => el('li', {},
     el('strong', { textContent: t.subject }), el('div', { className: 'muted', textContent: `${t.from} → ${t.recipients.join(', ')} · ${fmt(t.receivedAt)}` }),
-    el('pre', { textContent: t.textBody ?? (t.htmlBody ?? '').replace(/<[^>]*>/g, '') }))));
+    el('pre', { textContent: t.textBody ?? htmlToText(t.htmlBody ?? '') }))));
   showTab(m.htmlBody ? 'html' : 'text');
   loadMessages(); loadMailboxes();
+}
+function htmlToText(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html'); // inert: no scripts run, nothing loads
+  doc.querySelectorAll('style,script,head').forEach((n) => n.remove());
+  return (doc.body?.innerText ?? doc.body?.textContent ?? '').trim();
 }
 function showTab(tab) {
   document.querySelectorAll('.tab').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab));
@@ -107,14 +128,18 @@ function showTab(tab) {
 document.querySelectorAll('.tab').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 
 $('#delete-btn').onclick = async () => {
-  await api(`/mailboxes/${encodeURIComponent(state.mailbox)}/messages/${state.message.id}`, { method: 'DELETE' });
-  state.message = null; $('#viewer').hidden = true; toast('Deleted');
+  const id = state.message.id;
+  closeViewer();
+  $(`#message-list li[data-id="${id}"]`)?.remove();
+  await api(`/mailboxes/${encodeURIComponent(state.mailbox)}/messages/${id}`, { method: 'DELETE' });
+  toast('Deleted');
   loadMessages(); loadMailboxes();
 };
 $('#purge-all-btn').onclick = async () => {
   if (!confirm('Delete every stored message?')) return;
+  closeViewer();
   await api('/mailboxes', { method: 'DELETE' });
-  state.message = null; $('#viewer').hidden = true; loadMessages(); loadMailboxes();
+  loadMessages(); loadMailboxes();
 };
 
 // ---- addresses
@@ -202,7 +227,7 @@ window.addEventListener('unhandledrejection', (e) => { toast(e.reason?.message |
 })();
 window.addEventListener('hashchange', () => {
   const box = decodeURIComponent(location.hash.slice(1));
-  if (box && box !== state.mailbox) { state.message = null; $('#viewer').hidden = true; openMailbox(box); }
+  if (box && box !== state.mailbox) { closeViewer(); openMailbox(box); }
 });
 
 // ---- webhook token settings
